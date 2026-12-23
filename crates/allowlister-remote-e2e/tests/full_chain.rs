@@ -49,8 +49,9 @@ fn next_unique() -> u64 {
 
 /// Resolve the three sibling binaries the tests drive, building them on demand.
 ///
-/// The test executable lives at `<target>/debug/deps/<name>-<hash>`, so two
-/// `parent()` hops land in `<target>/debug/`, where cargo places the workspace's
+/// The test executable lives under `<target>/debug/` — in `deps/` on older
+/// cargo, in `build/<package>/<hash>/` from Rust 1.100's build-dir layout — so
+/// the nearest ancestor named `debug` is where cargo places the workspace's
 /// built binaries. Deriving the directory from `current_exe()` rather than a
 /// hardcoded `target/debug` keeps this correct under custom `CARGO_TARGET_DIR`.
 ///
@@ -64,9 +65,9 @@ fn next_unique() -> u64 {
 fn binaries() -> (PathBuf, PathBuf, PathBuf) {
     let exe = std::env::current_exe().expect("locate test executable");
     let debug_dir = exe
-        .parent()
-        .and_then(Path::parent)
-        .expect("test exe should live under <target>/debug/deps/")
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "debug"))
+        .expect("test exe should live under <target>/debug/")
         .to_path_buf();
 
     let broker = debug_dir.join(bin_name("allowlister-remote-broker"));
