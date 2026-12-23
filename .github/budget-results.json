@@ -1,0 +1,26 @@
+{
+  "//": "One entry per budgets file: the Nx target and workflow step that measure it, the report the target saves and the job that uploads it, or `notMeasured` with why CI does not. budget-results.mjs reconciles it with the budgets files, workflows and Nx targets.",
+  "files": [
+    {
+      "file": ".github/budgets.yaml",
+      "budgets": ["allowlister-remote-macos-jobs-per-run", "allowlister-remote-macos-runs-per-change"],
+      "target": "github-workflows:budgets",
+      "report": "budget-reports/github-workflows.json",
+      "workflow": ".github/workflows/check.yml",
+      "job": "check",
+      "step": "just check \"$TIER\"",
+      "artifact": "budget-check-results-check"
+    },
+    {
+      "file": "pool-maintenance/budgets.yaml",
+      "budgets": ["allowlister-remote-pool-maintenance-seconds"],
+      "target": "pool-maintenance:budgets-release",
+      "report": "budget-reports/pool-maintenance.json",
+      "workflow": ".github/workflows/check.yml",
+      "job": "check",
+      "step": "npx nx run pool-maintenance:budgets-release",
+      "artifact": "budget-check-results-check",
+      "when": "Only the release pull request measures it; every other run lists it as not measured."
+    }
+  ]
+}

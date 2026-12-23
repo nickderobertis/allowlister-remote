@@ -33,3 +33,5 @@ shots/current/
 shots/verify/
 shots/review/
 /site/
+# The budget reports `onebudgetspec check --save-results` writes for CI to upload.
+/budget-reports/
