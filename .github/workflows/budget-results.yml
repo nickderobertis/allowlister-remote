@@ -2,6 +2,8 @@
 # figures, alone in this workflow because check.yml cancels a push's run when the
 # next push arrives. Each push's commit is its own concurrency group, at the
 # workflow and at the job, so no later push cancels or replaces it.
+# Proof: .github/tests/policy.test.mjs holds this wiring; the action's own
+# release journeys cover what it does with the merged pull request's figures.
 name: budget-results
 
 on:

@@ -13,10 +13,6 @@ export const MANIFEST = ".github/budget-results.json";
 const COLLECTOR = "budget-results";
 const ACTION = "nickderobertis/onebudgetspec-github-action@";
 const COLLECTOR_PERMISSIONS = { contents: "read", actions: "read", "pull-requests": "write" };
-// The contexts branch protection requires on main (AGENTS.md); the collector is never one.
-const REQUIRED_CONTEXTS = ["check", "install-smoke", "pr-title", "visual-docs"];
-// The action never reads budgets under these directory names (its `budget-files` input).
-const FIXTURE_DIRS = new Set(["fixture", "fixtures", "__fixtures__", "testdata", "conformance"]);
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const words = (command) => command.split(/\s+/).filter(Boolean);
@@ -59,8 +55,10 @@ function readManifest(dir, problems) {
       typeof entry.file === "string" &&
       Array.isArray(entry.budgets) &&
       entry.budgets.every((id) => typeof id === "string") &&
-      (typeof entry.notMeasured === "string"
-        ? measuredKeys.every((key) => entry[key] === undefined)
+      (entry.notMeasured !== undefined
+        ? typeof entry.notMeasured === "string" &&
+          entry.notMeasured.trim() !== "" &&
+          measuredKeys.every((key) => entry[key] === undefined)
         : measuredKeys.every((key) => typeof entry[key] === "string" && entry[key]));
     if (!ok)
       problems.push(
@@ -88,6 +86,11 @@ function loadWorkflow(dir, file, problems) {
   try {
     const workflow = parse(readFileSync(join(dir, file), "utf8"));
     if (!isObject(workflow) || !isObject(workflow.jobs)) throw new Error("no `jobs`");
+    for (const [id, job] of Object.entries(workflow.jobs)) {
+      if (!isObject(job)) throw new Error(`job ${id} is not a mapping`);
+      if (job.steps !== undefined && !(Array.isArray(job.steps) && job.steps.every(isObject)))
+        throw new Error(`job ${id}'s steps are not a list of mappings`);
+    }
     return workflow;
   } catch (error) {
     problems.push(`${file} cannot be read as a workflow: ${error.message}`);
@@ -95,9 +98,16 @@ function loadWorkflow(dir, file, problems) {
   }
 }
 
-/** True when a job or step condition still holds after an earlier failure. */
-const runsAfterFailure = (condition) =>
-  typeof condition === "string" && /^\s*(\$\{\{\s*)?always\(\)/.test(condition);
+/** Evaluates an `if:` the way GitHub does: one naming no status function also needs success(). */
+function conditionHolds(condition, context, status) {
+  const text = String(condition ?? "success()").replace(/^\$\{\{\s*|\s*\}\}$/g, "");
+  const gated = /\b(always|success|failure|cancelled)\(\)/.test(text) ? text : `success() && (${text})`;
+  try {
+    return evaluate(gated, context, status) === true;
+  } catch {
+    return false;
+  }
+}
 
 /** Checks one collect-only job's shape; `where` prefixes each problem. */
 function checkCollector(job, where, artifacts, problems) {
@@ -136,11 +146,7 @@ export function budgetResultsProblems(dir) {
   const problems = [];
   const entries = readManifest(dir, problems);
   const files = listFiles(dir);
-  const budgetFiles = files.filter(
-    (file) =>
-      basename(file) === "budgets.yaml" &&
-      !file.split("/").some((part) => FIXTURE_DIRS.has(part) || part === "node_modules"),
-  );
+  const budgetFiles = files.filter((file) => basename(file) === "budgets.yaml");
   const byFile = new Map(entries.map((entry) => [entry.file, entry]));
   for (const file of budgetFiles) {
     const entry = byFile.get(file);
@@ -158,11 +164,23 @@ export function budgetResultsProblems(dir) {
     if (!budgetFiles.includes(entry.file))
       problems.push(`${MANIFEST} lists ${entry.file}, which is not a budgets file here`);
 
-  const nx = JSON.parse(readFileSync(join(dir, "nx.json"), "utf8"));
+  const readJson = (file) => {
+    try {
+      const value = JSON.parse(readFileSync(join(dir, file), "utf8"));
+      if (!isObject(value)) throw new Error("not an object");
+      return value;
+    } catch (error) {
+      problems.push(`${file} cannot be read as an Nx configuration: ${error.message}`);
+      return {};
+    }
+  };
+  const nx = readJson("nx.json");
+  const targetDefaults = isObject(nx.targetDefaults) ? nx.targetDefaults : {};
   const projects = new Map();
   for (const file of files.filter((file) => basename(file) === "project.json")) {
-    const project = JSON.parse(readFileSync(join(dir, file), "utf8"));
-    if (typeof project.name === "string") projects.set(project.name, project);
+    const project = readJson(file);
+    if (typeof project.name === "string" && (project.targets === undefined || isObject(project.targets)))
+      projects.set(project.name, project);
   }
   const justfile = readFileSync(join(dir, "justfile"), "utf8");
   const workflowCache = new Map();
@@ -175,8 +193,8 @@ export function budgetResultsProblems(dir) {
   for (const entry of measured) {
     const [projectName, targetName] = entry.target.split(":");
     const target = projects.get(projectName)?.targets?.[targetName];
-    const command = target?.options?.command;
-    if (typeof command !== "string") {
+    const command = isObject(target) && isObject(target.options) ? target.options.command : undefined;
+    if (!isObject(target) || typeof command !== "string") {
       problems.push(`${entry.target} (measuring ${entry.file}) is not an Nx target with a command`);
     } else {
       const argv = words(command);
@@ -186,8 +204,10 @@ export function budgetResultsProblems(dir) {
       const save = argv.indexOf("--save-results");
       if (save < 0 || argv[save + 1] !== entry.report)
         problems.push(`${entry.target} no longer saves its report: give it --save-results ${entry.report}`);
-      const cached = target.cache ?? nx.targetDefaults?.[targetName]?.cache ?? false;
-      const outputs = target.outputs ?? nx.targetDefaults?.[targetName]?.outputs ?? [];
+      const defaults = isObject(targetDefaults[targetName]) ? targetDefaults[targetName] : {};
+      const cached = (target.cache ?? defaults.cache ?? false) === true;
+      const declared = target.outputs ?? defaults.outputs ?? [];
+      const outputs = Array.isArray(declared) ? declared : [];
       const covers = (output) => {
         const path = String(output).replace(/^\{workspaceRoot\}\//, "").replace(/\/$/, "");
         return entry.report === path || entry.report.startsWith(`${path}/`);
@@ -229,8 +249,9 @@ export function budgetResultsProblems(dir) {
     }
     if (uploadIndex < measuring)
       problems.push(`${entry.workflow} job ${entry.job} uploads ${entry.artifact} before measuring`);
-    if (!runsAfterFailure(upload.if))
-      problems.push(`${entry.workflow} job ${entry.job} skips uploading ${entry.artifact} after a failure: start its if with always()`);
+    const linuxPullRequest = { runner: { os: "Linux" }, github: { event_name: "pull_request" } };
+    if (!conditionHolds(upload.if, linuxPullRequest, "failure"))
+      problems.push(`${entry.workflow} job ${entry.job} skips uploading ${entry.artifact} after a failure: make its if hold, as always() does`);
     const path = String(upload.with?.path ?? "").replace(/\/$/, "");
     if (!(entry.report === path || entry.report.startsWith(`${path}/`)))
       problems.push(`${entry.artifact} does not upload ${entry.report}`);
@@ -249,18 +270,7 @@ export function budgetResultsProblems(dir) {
     const needs = [job.needs ?? []].flat();
     for (const measuring of measured.filter((entry) => entry.workflow === file))
       if (!needs.includes(measuring.job)) problems.push(`${where} must need ${measuring.job}`);
-    // As GitHub does, a condition naming no status function holds only after success.
-    const condition = String(job.if ?? "success()").replace(/^\$\{\{\s*|\s*\}\}$/g, "");
-    const gated = /\b(always|success|failure|cancelled)\(\)/.test(condition)
-      ? condition
-      : `success() && (${condition})`;
-    const runs = (event, status) => {
-      try {
-        return evaluate(gated, { github: { event_name: event } }, status) === true;
-      } catch {
-        return false;
-      }
-    };
+    const runs = (event, status) => conditionHolds(job.if, { github: { event_name: event } }, status);
     if (!["success", "failure", "cancelled"].every((status) => runs("pull_request", status)))
       problems.push(`${where} must run on every pull request however its needs ended: if: always() && github.event_name == 'pull_request'`);
     if (runs("push", "success"))
@@ -283,8 +293,9 @@ export function budgetResultsProblems(dir) {
     for (const [id, job] of Object.entries(wf.jobs)) {
       if ([job.needs ?? []].flat().includes(COLLECTOR))
         problems.push(`${file} job ${id} waits for ${COLLECTOR}; no check may wait for it`);
-      if (id === COLLECTOR && REQUIRED_CONTEXTS.includes(String(job.name ?? id)))
-        problems.push(`${file} job ${COLLECTOR} must not report a required context`);
+      // Branch protection requires contexts by name; reporting as itself keeps it off that list.
+      if (id === COLLECTOR && (job.name ?? id) !== COLLECTOR)
+        problems.push(`${file} job ${COLLECTOR} must report as ${COLLECTOR}, never as another context`);
     }
     if (wf.jobs[COLLECTOR] && isObject(wf.on) && Object.keys(wf.on).join() === "push")
       pushCollectors.push(file);

@@ -1135,6 +1135,14 @@ test("budget results: the committed list matches every budgets file, target, upl
       [[push, "group: budget-report-${{ github.sha }}", "group: budget-report"]],
       /budget-results\.yml must give each push its own concurrency group at the job/,
     ],
+    "a collector reporting as a required context": [
+      [[check, "  budget-results:\n    needs: [check]", "  budget-results:\n    name: check\n    needs: [check]"]],
+      /job budget-results must report as budget-results/,
+    ],
+    "an upload that holds only after success": [
+      [[check, "if: always() && runner.os == 'Linux'", "if: always() && success() && runner.os == 'Linux'"]],
+      /skips uploading budget-check-results-check after a failure/,
+    ],
     "a required check waiting for the collector": [
       [[check, "needs: [setup, check]\n    if: always()", "needs: [setup, check, budget-results]\n    if: always()"]],
       /job check-required waits for budget-results/,
