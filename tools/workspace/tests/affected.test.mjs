@@ -96,7 +96,11 @@ describe("affected selection", () => {
     });
     // pool-maintenance's budget runs the `pool-maintenance` recipe, but it has no
     // per-change target (pool-maintenance.test.mjs), so this selects no task of it.
-    assert.deepEqual(affected("justfile"), new Set(["workspace", "pool-maintenance"]));
+    // github-workflows' budget-results check reads the `budgets` recipe.
+    assert.deepEqual(
+      affected("justfile"),
+      new Set(["workspace", "pool-maintenance", "github-workflows"]),
+    );
   });
 
   it("a supply-chain policy edit selects only the supply-chain gate", () => {

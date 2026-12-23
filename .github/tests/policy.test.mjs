@@ -1044,3 +1044,123 @@ test("classifier CLI rejects malformed semantic metadata and preserves reason co
       reason: contentChange ? ordinaryReason : releaseReason });
   }
 });
+
+test("budget results: the committed list matches every budgets file, target, upload and collector", async () => {
+  const { budgetResultsProblems, MANIFEST } = await import("../budget-results.mjs");
+  assert.deepEqual(budgetResultsProblems(root), []);
+  const copied = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard"], {
+    cwd: root,
+    encoding: "utf8",
+  })
+    .split("\n")
+    .filter(
+      (file) =>
+        /(^|\/)(budgets\.yaml|project\.json)$/.test(file) ||
+        /^\.github\/workflows\//.test(file) ||
+        [MANIFEST, "nx.json", "justfile"].includes(file),
+    );
+  // Each case copies those files, plants one drift, and must name exactly it.
+  const planted = (edits) => {
+    const dir = mkdtempSync(join(scratch, "budget-results-"));
+    for (const file of copied) {
+      mkdirSync(join(dir, file, ".."), { recursive: true });
+      cpSync(join(root, file), join(dir, file));
+    }
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    for (const [file, from, to] of edits) {
+      const path = join(dir, file);
+      const text = (() => {
+        try {
+          return readFileSync(path, "utf8");
+        } catch {
+          return "";
+        }
+      })();
+      assert.ok(from === null || text.includes(from), `${file} lacks ${from}`);
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, from === null ? to : text.replace(from, to));
+    }
+    return budgetResultsProblems(dir);
+  };
+  const budget = (id) =>
+    `  - id: ${id}\n    description: planted\n    measure: reported\n    command: [node, x.mjs]\n    unit: count\n    direction: max\n    threshold: 1\n`;
+  const check = ".github/workflows/check.yml";
+  const push = ".github/workflows/budget-results.yml";
+  const cases = {
+    "a budgets file missing from the list": [
+      [["apps/web/budgets.yaml", null, `schema_version: 1\nbudgets:\n${budget("web-planted")}`]],
+      /apps\/web\/budgets\.yaml is missing from/,
+    ],
+    "a budget missing from the list": [
+      [[".github/budgets.yaml", "budgets:\n", `budgets:\n${budget("github-planted")}`]],
+      /budget github-planted \(\.github\/budgets\.yaml\) is missing from/,
+    ],
+    "a command that no longer saves its report": [
+      [["pool-maintenance/project.json", " --save-results budget-reports/pool-maintenance.json", ""]],
+      /pool-maintenance:budgets-release no longer saves its report/,
+    ],
+    "a cached target whose outputs do not name its report": [
+      [[".github/project.json", '"budgets":{"executor":"nx:run-commands","cache":false', '"budgets":{"executor":"nx:run-commands","cache":true']],
+      /github-workflows:budgets is cached but its outputs do not name budget-reports\/github-workflows\.json/,
+    ],
+    "a missing upload": [
+      [[check, "name: budget-check-results-check", "name: budget-check-results-renamed"]],
+      /job check does not upload budget-check-results-check/,
+    ],
+    "an upload skipped after a failure": [
+      [[check, "if: always() && runner.os == 'Linux'", "if: runner.os == 'Linux'"]],
+      /skips uploading budget-check-results-check after a failure/,
+    ],
+    "a collector that waits for success": [
+      [[check, "if: always() && github.event_name == 'pull_request'", "if: github.event_name == 'pull_request'"]],
+      /check\.yml job budget-results must run on every pull request however its needs ended/,
+    ],
+    "a collector that measures": [
+      [[push, "collect-only: true", "collect-only: false"]],
+      /budget-results\.yml job budget-results must be collect-only/,
+    ],
+    "a collector with a wider grant": [
+      [[check, "      actions: read\n      pull-requests: write\n    # One", "      actions: write\n      pull-requests: write\n    # One"]],
+      /check\.yml job budget-results must hold exactly the permissions/,
+    ],
+    "a collector that misses an upload": [
+      [[push, "saved-results-artifacts: budget-check-results-*", "saved-results-artifacts: budget-check-results-other"]],
+      /budget-results\.yml job budget-results does not read the upload budget-check-results-check/,
+    ],
+    "two pushes sharing a workflow group": [
+      [[push, "group: budget-results-${{ github.sha }}", "group: budget-results-${{ github.ref }}"]],
+      /budget-results\.yml must give each push its own concurrency group at the workflow/,
+    ],
+    "two pushes sharing a job group": [
+      [[push, "group: budget-report-${{ github.sha }}", "group: budget-report"]],
+      /budget-results\.yml must give each push its own concurrency group at the job/,
+    ],
+    "a collector reporting as a required context": [
+      [[check, "  budget-results:\n    needs: [check]", "  budget-results:\n    name: check\n    needs: [check]"]],
+      /job budget-results must report as budget-results/,
+    ],
+    "an upload that holds only after success": [
+      [[check, "if: always() && runner.os == 'Linux'", "if: always() && success() && runner.os == 'Linux'"]],
+      /skips uploading budget-check-results-check after a failure/,
+    ],
+    "a required check waiting for the collector": [
+      [[check, "needs: [setup, check]\n    if: always()", "needs: [setup, check, budget-results]\n    if: always()"]],
+      /job check-required waits for budget-results/,
+    ],
+  };
+  for (const [name, [edits, expected]] of Object.entries(cases)) {
+    const problems = planted(edits);
+    assert.ok(problems.some((problem) => expected.test(problem)), `${name}: ${JSON.stringify(problems)}`);
+  }
+  // A cached target is fine once its outputs name the report.
+  assert.deepEqual(
+    planted([
+      [
+        ".github/project.json",
+        '"budgets":{"executor":"nx:run-commands","cache":false',
+        '"budgets":{"executor":"nx:run-commands","cache":true,"outputs":["{workspaceRoot}/budget-reports/github-workflows.json"]',
+      ],
+    ]),
+    [],
+  );
+});
